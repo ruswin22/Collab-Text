@@ -1,0 +1,32 @@
+services:
+
+  # ── Node A (primary) ──────────────────────────────────────────────────────────
+  node_a:
+    build: .
+    container_name: collab_node_a
+    environment:
+      - PORT=8000
+      - DJANGO_SETTINGS_MODULE=collab_editor.settings
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount source so edits are reflected without rebuilding
+      - .:/app
+    command: >
+      sh -c "python manage.py migrate --no-input &&
+             python manage.py runserver 0.0.0.0:8000"
+
+  # ── Node B (peer) ─────────────────────────────────────────────────────────────
+  node_b:
+    build: .
+    container_name: collab_node_b
+    environment:
+      - PORT=8001
+      - DJANGO_SETTINGS_MODULE=collab_editor.settings
+    ports:
+      - "8001:8000"
+    volumes:
+      - .:/app
+    command: >
+      sh -c "python manage.py migrate --no-input &&
+             python manage.py runserver 0.0.0.0:8000"

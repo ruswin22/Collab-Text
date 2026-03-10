@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>P2P Collab Editor</title>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #121212;
+            color: #fff;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-start;
+            height: 100vh;
+        }
+
+        header {
+            width: 100%;
+            padding: 20px;
+            background: #1e1e1e;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-sizing: border-box;
+            border-bottom: 1px solid #333;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 1.5rem;
+            text-shadow: 0 0 10px rgba(255, 255, 255, 0.2);
+        }
+
+        .editor-container {
+            width: 80%;
+            max-width: 1000px;
+            margin-top: 40px;
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            margin-bottom: 40px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        textarea {
+            flex: 1;
+            width: 100%;
+            background: #1e1e1e;
+            color: #e0e0e0;
+            border: none;
+            padding: 20px;
+            font-size: 1.2rem;
+            font-family: 'Fira Code', monospace;
+            resize: none;
+            outline: none;
+            box-sizing: border-box;
+            line-height: 1.6;
+        }
+
+        .sidebar {
+            padding: 10px 20px;
+            background: #252525;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        input[type="text"] {
+            padding: 10px;
+            border-radius: 6px;
+            border: 1px solid #444;
+            background: #121212;
+            color: #fff;
+        }
+
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            background: #6200ea;
+            color: #fff;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background 0.2s;
+        }
+
+        button:hover {
+            background: #7c4dff;
+        }
+
+        .status {
+            margin-left: auto;
+            font-size: 0.9rem;
+            color: #aaa;
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <h1>Collab Edit</h1>
+        <div class="site-id">Site ID: <strong>{{ site_id }}</strong></div>
+    </header>
+
+    <div class="editor-container">
+        <div class="sidebar">
+            <input type="text" id="peer-url" placeholder="http://127.0.0.1:8001">
+            <button onclick="addPeer()">Add Peer</button>
+            <div class="status" id="ws-status">Connecting...</div>
+        </div>
+        <textarea id="editor" disabled></textarea>
+    </div>
+
+    <script>
+        const editor = document.getElementById('editor');
+        const wsStatus = document.getElementById('ws-status');
+        const ws = new WebSocket(`ws://${window.location.host}/ws/editor/`);
+
+        let lastValue = "";
+        let isApplyingRemote = false;
+
+        ws.onopen = () => {
+            wsStatus.textContent = "Connected";
+            wsStatus.style.color = "#4caf50";
+            editor.disabled = false;
+        };
+
+        ws.onclose = () => {
+            wsStatus.textContent = "Disconnected";
+            wsStatus.style.color = "#f44336";
+            editor.disabled = true;
+        };
+
+        ws.onmessage = (e) => {
+            const data = JSON.parse(e.data);
+            if (data.type === 'init' || data.type === 'resync') {
+                lastValue = data.content;
+                editor.value = lastValue;
+            } else if (data.type === 'remote_ops') {
+                applyRemoteOps(data.ops);
+            }
+        };
+
+        function applyRemoteOps(ops) {
+            if (!ops || ops.length === 0) return;
+
+            isApplyingRemote = true;
+            let cPos = editor.selectionStart;
+
+            for (let op of ops) {
+                if (op.type === 'insert') {
+                    lastValue = lastValue.slice(0, op.index) + op.char + lastValue.slice(op.index);
+                    if (op.index <= cPos) cPos++;
+                } else if (op.type === 'delete') {
+                    lastValue = lastValue.slice(0, op.index) + lastValue.slice(op.index + 1);
+                    if (op.index < cPos) cPos--;
+                }
+            }
+
+            editor.value = lastValue;
+            editor.selectionStart = editor.selectionEnd = cPos;
+            isApplyingRemote = false;
+        }
+
+        editor.addEventListener('input', (e) => {
+            if (isApplyingRemote) return;
+
+            const newValue = editor.value;
+
+            // Find exactly what changed
+            let start = 0;
+            while (start < lastValue.length && start < newValue.length && lastValue[start] === newValue[start]) {
+                start++;
+            }
+            let endLast = lastValue.length - 1;
+            let endNew = newValue.length - 1;
+            while (endLast >= start && endNew >= start && lastValue[endLast] === newValue[endNew]) {
+                endLast--;
+                endNew--;
+            }
+
+            const deleted = lastValue.slice(start, endLast + 1);
+            const inserted = newValue.slice(start, endNew + 1);
+
+            if (deleted.length > 0) {
+                ws.send(JSON.stringify({
+                    type: 'local_delete',
+                    index: start,
+                    length: deleted.length
+                }));
+            }
+            if (inserted.length > 0) {
+                for (let i = 0; i < inserted.length; i++) {
+                    ws.send(JSON.stringify({
+                        type: 'local_insert',
+                        char: inserted[i],
+                        index: start + i
+                    }));
+                }
+            }
+
+            lastValue = newValue;
+        });
+
+        async function addPeer() {
+            const url = document.getElementById('peer-url').value;
+            if (!url) return;
+            const res = await fetch('/network/add_peer/', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url })
+            });
+            if (res.ok) {
+                alert("Peer added!");
+                document.getElementById('peer-url').value = '';
+            } else {
+                alert("Error adding peer.");
+            }
+        }
+    </script>
+
+</body>
+
+</html>
